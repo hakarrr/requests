@@ -240,7 +240,7 @@ class HTTPDigestAuth(AuthBase):
 
         if not qop:
             respdig = KD(HA1, f"{nonce}:{HA2}")
-        elif qop == "auth" or "auth" in qop.split(","):
+        elif qop == "auth" or "auth" in (x.strip() for x in qop.split(",")):
             noncebit = f"{nonce}:{ncvalue}:{cnonce}:auth:{HA2}"
             respdig = KD(HA1, noncebit)
         else:
@@ -290,10 +290,20 @@ class HTTPDigestAuth(AuthBase):
                 seek(self._thread_local.pos)
         s_auth = r.headers.get("www-authenticate", "")
 
-        if "digest" in s_auth.lower() and self._thread_local.num_401_calls < 2:
+        # Match the Digest challenge scheme only: the word "digest" may
+        # appear inside another scheme's parameters (e.g. a Basic realm).
+        digest_match = re.search(r"(?:^|,)\s*digest\s", s_auth, flags=re.IGNORECASE)
+        if digest_match and self._thread_local.num_401_calls < 2:
             self._thread_local.num_401_calls += 1
-            pat = re.compile(r"digest ", flags=re.IGNORECASE)
-            self._thread_local.chal = parse_dict_header(pat.sub("", s_auth, count=1))
+            self._thread_local.chal = parse_dict_header(s_auth[digest_match.end() :])
+
+            if not (
+                self._thread_local.chal.get("realm")
+                and self._thread_local.chal.get("nonce")
+            ):
+                # Not a usable Digest challenge; don't attempt to build a
+                # header from it.
+                return r
 
             # Consume content and release the original connection
             # to allow our new request to reuse the same one.

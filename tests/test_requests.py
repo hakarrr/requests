@@ -3092,3 +3092,38 @@ def test_json_decode_errors_are_serializable_deserializable():
     )
     deserialized_error = pickle.loads(pickle.dumps(json_decode_error))
     assert repr(json_decode_error) == repr(deserialized_error)
+
+
+def _digest_challenge_response(header):
+    r = requests.Response()
+    r.status_code = 401
+    r.headers["WWW-Authenticate"] = header
+    return r
+
+
+def test_digest_auth_ignores_digest_word_in_other_scheme():
+    """#7661: 'Basic realm="my-digest-service"' must not enter the digest path."""
+    auth = HTTPDigestAuth("user", "pass")
+    auth.init_per_thread_state()
+    auth._thread_local.num_401_calls = 1
+    r = _digest_challenge_response('Basic realm="my-digest-service"')
+    assert auth.handle_401(r) is r
+
+
+def test_digest_auth_incomplete_challenge_does_not_crash():
+    """A Digest challenge without realm/nonce is unusable; return the response."""
+    auth = HTTPDigestAuth("user", "pass")
+    auth.init_per_thread_state()
+    auth._thread_local.num_401_calls = 1
+    r = _digest_challenge_response('Digest nonce="abc"')
+    assert auth.handle_401(r) is r
+
+
+def test_build_digest_header_accepts_qop_list_with_spaces():
+    """#7648: qop="auth-int, auth" must still select auth."""
+    auth = HTTPDigestAuth("user", "pass")
+    auth.init_per_thread_state()
+    auth._thread_local.chal = {"realm": "r", "nonce": "n", "qop": "auth-int, auth"}
+    header = auth.build_digest_header("GET", "http://example.com/")
+    assert header is not None
+    assert header.startswith("Digest ")
